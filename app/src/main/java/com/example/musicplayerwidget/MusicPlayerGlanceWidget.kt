@@ -1,8 +1,8 @@
 package com.example.musicplayerwidget
 
-import android.annotation.SuppressLint
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.Preferences
@@ -23,6 +23,7 @@ import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.provideContent
 import androidx.glance.appwidget.state.updateAppWidgetState
+import androidx.glance.appwidget.updateAll
 import androidx.glance.background
 import androidx.glance.currentState
 import androidx.glance.layout.*
@@ -32,7 +33,7 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.text.TextAlign
-import androidx.glance.unit.ColorProvider
+import androidx.glance.color.ColorProvider
 import com.example.musicplayerwidget.data.model.Song
 import com.example.musicplayerwidget.data.repository.MusicPlayerStateRepository
 import com.example.musicplayerwidget.data.repository.SongRepository
@@ -51,7 +52,6 @@ object MusicKeys {
 class MusicPlayerGlanceWidget : GlanceAppWidget() {
     override val stateDefinition: GlanceStateDefinition<*> = PreferencesGlanceStateDefinition
 
-    @SuppressLint("RestrictedApi")
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         provideContent {
             val prefs = currentState<Preferences>()
@@ -59,7 +59,7 @@ class MusicPlayerGlanceWidget : GlanceAppWidget() {
             val isPlaying = prefs[MusicKeys.IS_PLAYING] ?: false
 
             val songs = SongRepository.getAllSongs()
-            val song = songs.getOrElse(currentIndex) { songs[0] }
+            val song = songs.getOrNull(currentIndex) ?: songs.firstOrNull()
 
             MusicWidgetContent(song = song, isPlaying = isPlaying)
         }
@@ -67,27 +67,38 @@ class MusicPlayerGlanceWidget : GlanceAppWidget() {
 
     override suspend fun providePreview(context: Context, widgetCategory: Int) {
         provideContent {
-            val sampleSong = SongRepository.getAllSongs()[0]
-            MusicWidgetContent(song = sampleSong, isPlaying = true)
+            MusicWidgetContent(song = SongRepository.getAllSongs().firstOrNull(), isPlaying = true)
         }
     }
 }
 
+private val WidgetBackground = Color(0xFF222222)
+private val TitleColor = ColorProvider(day = Color.White, night = Color.White)
+private val ArtistColor = ColorProvider(day = Color.LightGray, night = Color.LightGray)
+
 /**
  * Reusable Glance Composable für das Widget-Layout.
+ * Ist [song] null (leere Song-Liste), wird ein Platzhalter angezeigt.
  */
 @Composable
-fun MusicWidgetContent(song: Song, isPlaying: Boolean) {
+fun MusicWidgetContent(song: Song?, isPlaying: Boolean) {
     GlanceTheme {
         Box(
             modifier = GlanceModifier
                 .fillMaxWidth()
                 .height(100.dp)
-                .background(androidx.compose.ui.graphics.Color(0xFF222222))
+                .background(WidgetBackground)
                 .padding(12.dp)
                 .clickable(actionStartActivity<MainActivity>()),
             contentAlignment = Alignment.Center
         ) {
+            if (song == null) {
+                Text(
+                    text = "Keine Songs verfügbar",
+                    style = TextStyle(color = ArtistColor, fontSize = 13.sp, textAlign = TextAlign.Center)
+                )
+                return@Box
+            }
             Row(
                 modifier = GlanceModifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -106,7 +117,7 @@ fun MusicWidgetContent(song: Song, isPlaying: Boolean) {
                     Text(
                         text = song.title,
                         style = TextStyle(
-                            color = ColorProvider(android.R.color.white),
+                            color = TitleColor,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center
@@ -115,7 +126,7 @@ fun MusicWidgetContent(song: Song, isPlaying: Boolean) {
                     Text(
                         text = song.artist,
                         style = TextStyle(
-                            color = ColorProvider(android.R.color.white),
+                            color = ArtistColor,
                             fontSize = 13.sp,
                             textAlign = TextAlign.Center
                         )
@@ -156,26 +167,35 @@ fun MusicWidgetContent(song: Song, isPlaying: Boolean) {
 }
 
 /**
+ * Schreibt einen Player-Zustand in das zentrale Repository und in ALLE Widget-Instanzen,
+ * damit App und sämtliche Widgets denselben Stand haben.
+ */
+suspend fun syncPlayerState(context: Context, songIndex: Int, isPlaying: Boolean) {
+    MusicPlayerStateRepository.setSongIndex(context, songIndex)
+    MusicPlayerStateRepository.setIsPlaying(context, isPlaying)
+
+    val glanceIds = GlanceAppWidgetManager(context).getGlanceIds(MusicPlayerGlanceWidget::class.java)
+    glanceIds.forEach { id ->
+        updateAppWidgetState(context, PreferencesGlanceStateDefinition, id) { prefs ->
+            prefs.toMutablePreferences().apply {
+                this[MusicKeys.SONG_INDEX] = songIndex
+                this[MusicKeys.IS_PLAYING] = isPlaying
+            }
+        }
+    }
+    MusicPlayerGlanceWidget().updateAll(context)
+}
+
+/**
  * Action-Callback für den "Nächster Song"-Button im Widget.
  */
 class NextActionCallback : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        val songs = SongRepository.getAllSongs()
-        val manager = GlanceAppWidgetManager(context)
-        val glanceIds = manager.getGlanceIds(MusicPlayerGlanceWidget::class.java)
-
-        var nextIndex = 0
-        glanceIds.forEach { id ->
-            updateAppWidgetState(context, PreferencesGlanceStateDefinition, id) { prefs ->
-                val current = prefs[MusicKeys.SONG_INDEX] ?: 0
-                nextIndex = (current + 1) % songs.size
-                prefs.toMutablePreferences().apply {
-                    this[MusicKeys.SONG_INDEX] = nextIndex
-                }
-            }
-            MusicPlayerGlanceWidget().update(context, id)
-        }
-        MusicPlayerStateRepository.setSongIndex(context, nextIndex)
+        val size = SongRepository.getAllSongs().size
+        if (size == 0) return
+        MusicPlayerStateRepository.refresh(context)
+        val next = (MusicPlayerStateRepository.songIndex.value + 1).mod(size)
+        syncPlayerState(context, next, MusicPlayerStateRepository.isPlaying.value)
     }
 }
 
@@ -184,22 +204,11 @@ class NextActionCallback : ActionCallback {
  */
 class PrevActionCallback : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        val songs = SongRepository.getAllSongs()
-        val manager = GlanceAppWidgetManager(context)
-        val glanceIds = manager.getGlanceIds(MusicPlayerGlanceWidget::class.java)
-
-        var prevIndex = 0
-        glanceIds.forEach { id ->
-            updateAppWidgetState(context, PreferencesGlanceStateDefinition, id) { prefs ->
-                val current = prefs[MusicKeys.SONG_INDEX] ?: 0
-                prevIndex = if (current > 0) current - 1 else songs.size - 1
-                prefs.toMutablePreferences().apply {
-                    this[MusicKeys.SONG_INDEX] = prevIndex
-                }
-            }
-            MusicPlayerGlanceWidget().update(context, id)
-        }
-        MusicPlayerStateRepository.setSongIndex(context, prevIndex)
+        val size = SongRepository.getAllSongs().size
+        if (size == 0) return
+        MusicPlayerStateRepository.refresh(context)
+        val prev = (MusicPlayerStateRepository.songIndex.value - 1).mod(size)
+        syncPlayerState(context, prev, MusicPlayerStateRepository.isPlaying.value)
     }
 }
 
@@ -208,21 +217,12 @@ class PrevActionCallback : ActionCallback {
  */
 class PlayPauseActionCallback : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        val manager = GlanceAppWidgetManager(context)
-        val glanceIds = manager.getGlanceIds(MusicPlayerGlanceWidget::class.java)
-
-        var newPlaying = false
-        glanceIds.forEach { id ->
-            updateAppWidgetState(context, PreferencesGlanceStateDefinition, id) { prefs ->
-                val playing = prefs[MusicKeys.IS_PLAYING] ?: false
-                newPlaying = !playing
-                prefs.toMutablePreferences().apply {
-                    this[MusicKeys.IS_PLAYING] = newPlaying
-                }
-            }
-            MusicPlayerGlanceWidget().update(context, id)
-        }
-        MusicPlayerStateRepository.setIsPlaying(context, newPlaying)
+        MusicPlayerStateRepository.refresh(context)
+        syncPlayerState(
+            context,
+            MusicPlayerStateRepository.songIndex.value,
+            !MusicPlayerStateRepository.isPlaying.value
+        )
     }
 }
 

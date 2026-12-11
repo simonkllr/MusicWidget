@@ -4,75 +4,72 @@ import android.app.Application
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.glance.appwidget.GlanceAppWidgetManager
-import androidx.glance.appwidget.state.updateAppWidgetState
-import androidx.glance.appwidget.updateAll
-import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.musicplayerwidget.MusicKeys
-import com.example.musicplayerwidget.MusicPlayerGlanceWidget
 import com.example.musicplayerwidget.data.model.Song
 import com.example.musicplayerwidget.data.repository.MusicPlayerStateRepository
 import com.example.musicplayerwidget.data.repository.SongRepository
+import com.example.musicplayerwidget.syncPlayerState
 import kotlinx.coroutines.launch
 
 /**
- * Das ViewModel verwaltet den Zustand des Musik-Players und synchronisiert
- * diesen in Echtzeit mit allen Glance AppWidget Instanzen über [GlanceAppWidgetManager].
+ * Das ViewModel verwaltet den Zustand des Musik-Players. Quelle der Wahrheit ist
+ * [MusicPlayerStateRepository]; Änderungen aus dem Widget werden über dessen StateFlows
+ * live übernommen, Änderungen aus der App per [syncPlayerState] an alle Widgets verteilt.
  */
 class PlayerViewModel(application: Application) : AndroidViewModel(application) {
-    init {
-        MusicPlayerStateRepository.refresh(application)
-    }
 
     private val songs = SongRepository.getAllSongs()
 
-    private val _currentSongIndex = mutableIntStateOf(MusicPlayerStateRepository.songIndex.value)
+    private val _currentSongIndex = mutableIntStateOf(0)
     val currentSongIndex: State<Int> = _currentSongIndex
 
-    private val _isPlaying = mutableStateOf(MusicPlayerStateRepository.isPlaying.value)
+    private val _isPlaying = mutableStateOf(false)
     val isPlaying: State<Boolean> = _isPlaying
 
     private val _currentPosition = mutableIntStateOf(0)
     val currentPosition: State<Int> = _currentPosition
 
+    init {
+        MusicPlayerStateRepository.refresh(application)
+        viewModelScope.launch {
+            MusicPlayerStateRepository.songIndex.collect { index ->
+                if (index != _currentSongIndex.intValue) _currentPosition.intValue = 0
+                _currentSongIndex.intValue = index
+            }
+        }
+        viewModelScope.launch {
+            MusicPlayerStateRepository.isPlaying.collect { _isPlaying.value = it }
+        }
+    }
+
     /**
-     * Liefert das aktuell ausgewählte [Song]-Objekt.
+     * Liefert das aktuell ausgewählte [Song]-Objekt oder null, wenn keine Songs vorhanden sind.
      */
-    val currentSong: Song
-        get() = songs[_currentSongIndex.intValue]
+    val currentSong: Song?
+        get() = songs.getOrNull(_currentSongIndex.intValue) ?: songs.firstOrNull()
 
     /**
      * Schaltet den Wiedergabestatus um und aktualisiert App und Widget.
      */
     fun playPause() {
-        val newState = !_isPlaying.value
-        _isPlaying.value = newState
-        MusicPlayerStateRepository.setIsPlaying(getApplication(), newState)
-        triggerWidgetUpdate()
+        sync(_currentSongIndex.intValue, !_isPlaying.value)
     }
 
     /**
      * Springt zum nächsten Song und aktualisiert App und Widget.
      */
     fun nextSong() {
-        val next = (_currentSongIndex.intValue + 1) % songs.size
-        _currentSongIndex.intValue = next
-        _currentPosition.intValue = 0
-        MusicPlayerStateRepository.setSongIndex(getApplication(), next)
-        triggerWidgetUpdate()
+        if (songs.isEmpty()) return
+        sync((_currentSongIndex.intValue + 1).mod(songs.size), _isPlaying.value)
     }
 
     /**
      * Springt zum vorherigen Song und aktualisiert App und Widget.
      */
     fun previousSong() {
-        val prev = if (_currentSongIndex.intValue > 0) _currentSongIndex.intValue - 1 else songs.size - 1
-        _currentSongIndex.intValue = prev
-        _currentPosition.intValue = 0
-        MusicPlayerStateRepository.setSongIndex(getApplication(), prev)
-        triggerWidgetUpdate()
+        if (songs.isEmpty()) return
+        sync((_currentSongIndex.intValue - 1).mod(songs.size), _isPlaying.value)
     }
 
     /**
@@ -82,26 +79,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         _currentPosition.intValue = position
     }
 
-    /**
-     * Benachrichtigt alle Glance-Widget-Instanzen und schreibt synchronisiert in deren [PreferencesGlanceStateDefinition].
-     */
-    private fun triggerWidgetUpdate() {
+    private fun sync(index: Int, playing: Boolean) {
         viewModelScope.launch {
             try {
-                val context = getApplication<Application>()
-                val manager = GlanceAppWidgetManager(context)
-                val glanceIds = manager.getGlanceIds(MusicPlayerGlanceWidget::class.java)
-                val nextIndex = _currentSongIndex.intValue
-                val playing = _isPlaying.value
-                glanceIds.forEach { glanceId ->
-                    updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
-                        prefs.toMutablePreferences().apply {
-                            this[MusicKeys.SONG_INDEX] = nextIndex
-                            this[MusicKeys.IS_PLAYING] = playing
-                        }
-                    }
-                }
-                MusicPlayerGlanceWidget().updateAll(context)
+                syncPlayerState(getApplication(), index, playing)
             } catch (_: Exception) {}
         }
     }

@@ -4,5 +4,7 @@
     android:minHeight="100dp"
     android:updatePeriodMillis="86400000"
     android:resizeMode="horizontal|vertical"
-    android:widgetCategory="home_screen">
+    android:widgetCategory="home_screen"
+    android:previewImage="@drawable/cover_1"
+    android:previewLayout="@layout/widget_preview">
 </appwidget-provider>

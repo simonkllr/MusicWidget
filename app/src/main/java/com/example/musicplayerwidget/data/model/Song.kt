@@ -23,10 +23,10 @@ data class Song(
      */
     val coverResId: Int
         get() = when (coverUrl) {
-            "cover_1" -> R.drawable.cover_2
-            "cover_2" -> R.drawable.cover_1
-            "cover_3" -> R.drawable.cover_4
-            "cover_4" -> R.drawable.cover_3
+            "cover_1" -> R.drawable.cover_1
+            "cover_2" -> R.drawable.cover_2
+            "cover_3" -> R.drawable.cover_3
+            "cover_4" -> R.drawable.cover_4
             "cover_5" -> R.drawable.cover_5
             else -> R.drawable.ic_launcher_foreground
         }

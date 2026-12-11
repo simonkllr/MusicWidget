@@ -29,9 +29,20 @@ import com.example.musicplayerwidget.viewmodel.PlayerViewModel
  */
 @Composable
 fun PlayerScreen(viewModel: PlayerViewModel = viewModel()) {
-    val currentSong = viewModel.currentSong
+    viewModel.currentSongIndex.value // State lesen, damit Song-Wechsel (auch aus dem Widget) neu rendern
     val isPlaying by viewModel.isPlaying
     val currentPosition by viewModel.currentPosition
+    val currentSong = viewModel.currentSong
+
+    if (currentSong == null) {
+        Box(
+            modifier = Modifier.fillMaxSize().background(Color.DarkGray),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("Keine Songs verfügbar", color = Color.LightGray)
+        }
+        return
+    }
 
     Column(
         modifier = Modifier
